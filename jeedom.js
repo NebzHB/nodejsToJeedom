@@ -78,6 +78,20 @@ class JeedomAPI {
                 setImmediate(() => this.processJeedomSendQueue());
             }
         } catch (err) {
+            // Connexion réutilisée (keep-alive, par défaut depuis Node 19) qu'Apache venait de fermer : le message n'est
+            // jamais arrivé à Jeedom. Renvoi immédiat, une seule fois, sur une connexion neuve, sans attendre ni loguer
+            // d'erreur : sinon chaque cas coûtait 2 s à une file qui n'envoie qu'un message à la fois.
+            // (axios passe par follow-redirects : la vraie requête Node est dans _currentRequest)
+            const req = err?.request?._currentRequest || err?.request;
+            if (err?.code === 'ECONNRESET' && req?.reusedSocket && !nextMessage.staleRetried) {
+                nextMessage.staleRetried = true;
+                if (this.logLevel === 'debug' || this.logLevel === 'ultradebug') {
+                    console.log("Connexion vers Jeedom fermée entre deux messages, renvoi immédiat");
+                }
+                this.jeedomSendQueue.unshift(nextMessage);
+                setImmediate(() => this.processJeedomSendQueue());
+                return;
+            }
             // message seulement : l'erreur axios contient la requête, donc la clé API
             if(err) { console.error("Erreur communication avec Jeedom " + (nextMessage.isJSONRPC?"en JsonRPC":'') + " (essai " + (nextMessage.tryCount + 1) + "): ", (err.message || String(err)) + (err.code ? ' [' + err.code + ']' : '')); }
             // renvoi seulement si Jeedom n'a pas répondu (réseau, délai dépassé) ou a répondu une erreur serveur (5xx)
